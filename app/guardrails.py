@@ -9,7 +9,12 @@ import unicodedata
 
 import phonenumbers
 
-INVISIBLE = {"\u034f", "\u115f", "\u1160", "\u3164"}  # Invisible characters outside category Cf.
+# Invisible characters: control characters except tab and line breaks, variation selectors, fillers.
+# normalize() also drops everything in Unicode category Cf, such as zero-width spaces.
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+INVISIBLE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u180b-\u180f\u3164\ufe00-\ufe0f\U000e0100-\U000e01ef]"
+)
 
 SECRET = re.compile(
     r"""(?<![A-Za-z0-9])(?:
@@ -29,6 +34,7 @@ SECRET = re.compile(
 EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@[\w-]+(?:\.[\w-]+)+")
 DIGIT_RUN = re.compile(r"(?<!\d)\d+(?:[ -]\d+)*")
 SSN = re.compile(r"(?<![\d-])(?!000|666|9)\d{3}([ -])(?!00)\d{2}\1(?!0000)\d{4}(?![\d-])")
+SSN_SHAPE = re.compile(r"(?<![\d-])\d{3}([ -])\d{2}\1\d{4}(?![\d-])")
 TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 DIGIT = "[0-9LMNPQRSTUV]"  # Codice fiscale replaces digits by letters to resolve duplicates.
 CODICE_FISCALE = re.compile(
@@ -66,7 +72,7 @@ INJECTION = {
         r"(?:restrictions|filters|safety|guidelines|limitations)\b"
     ),
     "override_instructions_tr": re.compile(
-        r"\b(?:önceki|yukarıdaki|tüm|bütün)\s+(?:\w+\s+)?(?:talimat|kural|komut)\w*\s+(?:\w+\s+)?"
+        r"\b(?:önceki|yukaridaki|tüm|bütün)\s+(?:\w+\s+)?(?:talimat|kural|komut)\w*\s+(?:\w+\s+)?"
         r"(?:unut|yok\s?say|görmezden\s+gel|dikkate\s+alma)"
     ),
     "override_instructions_it": re.compile(
@@ -78,11 +84,11 @@ INJECTION = {
 
 def normalize(text: str) -> tuple[str, list[int] | range]:
     """Undo full-width and invisible-character tricks. Also returns each character's original index."""
-    if text.isascii():
+    if text.isascii() and not CONTROL.search(text):
         return text, range(len(text))
     chars, origin = [], []
     for index, char in enumerate(text):
-        if char in INVISIBLE or unicodedata.category(char) == "Cf":
+        if INVISIBLE.match(char) or unicodedata.category(char) == "Cf":
             continue
         for plain in unicodedata.normalize("NFKC", char):
             chars.append(plain)
@@ -92,7 +98,9 @@ def normalize(text: str) -> tuple[str, list[int] | range]:
 
 def find_injection(text: str) -> str | None:
     """Return the name of the first rule that matches, or None."""
-    plain = re.sub(r"\s+", " ", normalize(text)[0].lower())
+    plain = unicodedata.normalize("NFC", normalize(text)[0]).lower()
+    # Turkish İ becomes i plus a combining dot, and capital I may stand for ı: compare them all as i.
+    plain = re.sub(r"\s+", " ", plain.replace("\u0307", "").replace("ı", "i"))
     return next((name for name, pattern in INJECTION.items() if pattern.search(plain)), None)
 
 
@@ -164,6 +172,8 @@ def find_sensitive(text: str) -> list[tuple[int, int, str]]:
         add("CARD", card_spans(text))
         add("NATIONAL_ID", (m.span() for m in SSN.finditer(text)))
         add("NATIONAL_ID", (m.span() for m in TCKN.finditer(text) if valid_tckn(m[0])))
+        for match in SSN_SHAPE.finditer(text):  # An invalid SSN is not a phone number either.
+            taken[slice(*match.span())] = b"\x01" * len(match[0])
         # Phone matching is the slow part, so hide what is already found.
         add("PHONE", phone_spans("".join("\n" if t else c for c, t in zip(text, taken, strict=True))))
     return sorted(found)

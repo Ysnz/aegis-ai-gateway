@@ -34,6 +34,8 @@ def encodable(text: str) -> str:
 
 Text = Annotated[str, AfterValidator(encodable)]
 
+StopText = Annotated[Text, Field(max_length=256)]
+
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -49,7 +51,7 @@ class ChatRequest(BaseModel):
     stream: bool = False
     temperature: float | None = Field(None, ge=0, le=2)
     top_p: float | None = Field(None, ge=0, le=1)
-    stop: Text | Annotated[list[Text], Field(max_length=4)] | None = None
+    stop: StopText | Annotated[list[StopText], Field(max_length=4)] | None = None
     max_tokens: int | None = Field(None, gt=0, le=32768)
     max_completion_tokens: int | None = Field(None, gt=0, le=32768)
 
@@ -121,9 +123,10 @@ async def complete(rt: Runtime, caller: Caller, request: ChatRequest) -> Complet
         raise await refuse("chat.rejected", 503, "no_provider", "No provider is configured for this model")
 
     # System and developer messages are the application's own text, so they may talk about instructions.
-    user_text = [m.content for m in request.messages if m.role in ("user", "assistant")]
-    # Guardrails run in a thread: a hostile 200 KB body can take about a second.
-    rule = await asyncio.to_thread(lambda: next(filter(None, map(find_injection, user_text)), None))
+    # Joined, so that a phrase split over two messages is found too.
+    user_text = "\n".join(m.content for m in request.messages if m.role in ("user", "assistant"))
+    # Guardrails run in a thread: a hostile 200 KB body can take seconds.
+    rule = await asyncio.to_thread(find_injection, user_text)
     if rule:
         raise await refuse(
             "chat.blocked", 400, "prompt_injection", "The request looks like a prompt injection", rule=rule
@@ -156,76 +159,88 @@ async def complete(rt: Runtime, caller: Caller, request: ChatRequest) -> Complet
     span = rt.tracer.start(caller.tenant, request_id, request.model, payload["messages"])
 
     async def fail(status: int, code: str, message: str, event: str = "chat.failed") -> ApiError:
+        error = await refuse(event, status, code, message, attempts=attempts, cost_usd=str(charged))
         rt.tracer.end(span, output=None, usage=(0, 0), usd=charged, attempts=attempts)
-        return await refuse(event, status, code, message, attempts=attempts, cost_usd=str(charged))
+        return error
 
-    for hop in hops:
-        left = TOTAL_SECONDS - (time.monotonic() - started)
-        if left <= 0:
-            break
-        attempt = {"provider": hop.provider, "model": hop.model}
-        attempts.append(attempt)
-        worst_case = hop.cost(max_prompt_tokens, payload["max_tokens"])
-        day = await budget.reserve(rt.db, caller.tenant, worst_case)
-        if day is None:
-            attempt["result"] = "over_budget"
-            raise await fail(
-                429, "budget_exceeded", "This request could exceed the tenant's daily budget", "chat.over_budget"
+    try:
+        for hop in hops:
+            left = TOTAL_SECONDS - (time.monotonic() - started)
+            if left <= 0:
+                break
+            attempt = {"provider": hop.provider, "model": hop.model}
+            attempts.append(attempt)
+            worst_case = hop.cost(max_prompt_tokens, payload["max_tokens"])
+            day = await budget.reserve(rt.db, caller.tenant, worst_case)
+            if day is None:
+                attempt["result"] = "over_budget"
+                raise await fail(
+                    429,
+                    "budget_exceeded",
+                    "This request could exceed the tenant's daily budget",
+                    "chat.over_budget",
+                )
+            try:
+                reply = await providers.call(rt.http, hop, payload, min(ATTEMPT_SECONDS, left))
+            except providers.ProviderError as error:
+                attempt["result"] = error.reason
+                if error.maybe_billed:
+                    charged += worst_case
+                else:
+                    async with rt.db.connection() as conn:
+                        await budget.adjust(conn, caller.tenant, day, -worst_case)
+                if not error.try_next:
+                    raise await fail(400, "provider_rejected", "The provider rejected the request") from None
+                await providers.start_cooldown(rt.redis, hop)
+                continue
+
+            attempt["result"] = "ok"
+            usage = reply.usage or (max_prompt_tokens, payload["max_tokens"])
+            cost = hop.cost(*usage)
+            content = await asyncio.to_thread(masker.mask, reply.content) if reply.content is not None else None
+            refusal = await asyncio.to_thread(masker.mask, reply.refusal) if reply.refusal is not None else None
+            masked_output = {k: n - masked_input.get(k, 0) for k, n in masker.counts.items()}
+            async with rt.db.connection() as conn:
+                await budget.adjust(conn, caller.tenant, day, cost - worst_case)
+                await audit.append(
+                    conn,
+                    caller.tenant,
+                    "chat.completed",
+                    {
+                        **details,
+                        "attempts": attempts,
+                        "prompt_tokens": usage[0],
+                        "completion_tokens": usage[1],
+                        "cost_usd": str(charged + cost),
+                        "over_reservation": cost > worst_case,
+                        "latency_ms": round((time.monotonic() - started) * 1000),
+                        "masked_input": masked_input,
+                        "masked_output": {k: n for k, n in masked_output.items() if n},
+                    },
+                )
+            rt.tracer.end(
+                span, output=content or refusal or "", usage=usage, usd=charged + cost, attempts=attempts
             )
-        try:
-            reply = await providers.call(rt.http, hop, payload, min(ATTEMPT_SECONDS, left))
-        except providers.ProviderError as error:
-            attempt["result"] = error.reason
-            if error.maybe_billed:
-                charged += worst_case
-            else:
-                async with rt.db.connection() as conn:
-                    await budget.adjust(conn, caller.tenant, day, -worst_case)
-            if not error.try_next:
-                raise await fail(400, "provider_rejected", "The provider rejected the request") from None
-            await providers.start_cooldown(rt.redis, hop)
-            continue
-
-        attempt["result"] = "ok"
-        usage = reply.usage or (max_prompt_tokens, payload["max_tokens"])
-        cost = hop.cost(*usage)
-        content = await asyncio.to_thread(masker.mask, reply.content) if reply.content is not None else None
-        refusal = masker.mask(reply.refusal) if reply.refusal is not None else None
-        masked_output = {k: n - masked_input.get(k, 0) for k, n in masker.counts.items()}
-        async with rt.db.connection() as conn:
-            await budget.adjust(conn, caller.tenant, day, cost - worst_case)
-            await audit.append(
-                conn,
-                caller.tenant,
-                "chat.completed",
-                {
-                    **details,
-                    "attempts": attempts,
+            message = {"role": "assistant", "content": content}
+            if refusal is not None:
+                message["refusal"] = refusal
+            body = {
+                "id": request_id,
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": request.model,
+                "choices": [{"index": 0, "message": message, "finish_reason": reply.finish_reason}],
+                "usage": {
                     "prompt_tokens": usage[0],
                     "completion_tokens": usage[1],
-                    "cost_usd": str(charged + cost),
-                    "over_reservation": cost > worst_case,
-                    "latency_ms": round((time.monotonic() - started) * 1000),
-                    "masked_input": masked_input,
-                    "masked_output": {k: n for k, n in masked_output.items() if n},
+                    "total_tokens": sum(usage),
                 },
-            )
-        rt.tracer.end(span, output=content or refusal or "", usage=usage, usd=charged + cost, attempts=attempts)
-        message = {"role": "assistant", "content": content}
-        if refusal is not None:
-            message["refusal"] = refusal
-        body = {
-            "id": request_id,
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": request.model,
-            "choices": [{"index": 0, "message": message, "finish_reason": reply.finish_reason}],
-            "usage": {
-                "prompt_tokens": usage[0],
-                "completion_tokens": usage[1],
-                "total_tokens": sum(usage),
-            },
-        }
-        return Completion(body, hop.provider, charged + cost)
+            }
+            return Completion(body, hop.provider, charged + cost)
 
-    raise await fail(502, "all_providers_failed", "No provider could answer")
+        raise await fail(502, "all_providers_failed", "No provider could answer")
+    except ApiError:
+        raise  # fail() has closed the trace.
+    except BaseException:
+        rt.tracer.end(span, output=None, usage=(0, 0), usd=charged, attempts=attempts)
+        raise

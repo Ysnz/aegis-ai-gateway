@@ -50,8 +50,9 @@ async def test_filters_and_columns(demo_key, owner):
     assert "INV-1002" not in json.dumps(events(owner, "demo")[-1][1])
 
 
-async def test_lists_tables(demo_key):
+async def test_lists_tables(demo_key, owner):
     failed, tables = await ask("list_tables")
+    assert events(owner, "demo")[-1][0] == "mcp.list_tables"
     assert not failed and set(tables) == {"invoices", "invoice_lines"}
 
 
@@ -74,11 +75,12 @@ async def test_refusals_are_audited(demo_key, owner, arguments):
 
 
 @pytest.mark.parametrize("role", [None, "approver"])
-async def test_other_keys_get_nothing(monkeypatch, role):
+async def test_other_keys_get_nothing(monkeypatch, owner, role):
     monkeypatch.setenv("AEGIS_API_KEY", create_key("demo", role=role) if role else "wrong")
     for tool, arguments in (("query_table", {"table": "invoices"}), ("list_tables", {})):
         failed, text = await ask(tool, **arguments)
         assert failed and "Northwind" not in text
+        assert owner.execute("SELECT event FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()[0] == "mcp.refused"
 
 
 async def test_no_audit_no_rows(demo_key, monkeypatch):
@@ -127,3 +129,5 @@ def test_role_sees_rows_only_with_a_key(raw):
     assert raw.execute(count).fetchone()[0] == 0
     raw.execute("SELECT set_config('app.key_hash', %s, false)", (hash_key(create_key("other")),))
     assert raw.execute(count).fetchone()[0] == 1
+    raw.execute("SELECT set_config('app.key_hash', %s, false)", (hash_key(create_key("other", role="approver")),))
+    assert raw.execute(count).fetchone()[0] == 0

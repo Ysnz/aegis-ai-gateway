@@ -5,7 +5,7 @@ import os
 from datetime import timedelta
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from temporalio.client import Client, WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -19,6 +19,7 @@ _client: Client | None = None
 
 
 class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     decision: Literal["approve", "reject"]
 
 

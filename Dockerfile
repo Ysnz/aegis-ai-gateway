@@ -17,4 +17,16 @@ COPY db db
 COPY tests tests
 COPY scripts scripts
 USER aegis
+# Download Temporal's dev server now, so that tests need no network.
+RUN python <<EOT
+import asyncio
+from temporalio.testing import WorkflowEnvironment
+
+
+async def main():
+    await (await WorkflowEnvironment.start_local()).shutdown()
+
+
+asyncio.run(main())
+EOT
 CMD ["pytest"]

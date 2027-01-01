@@ -21,17 +21,17 @@ class Activities:
 
     @activity.defn
     async def propose(self, run_id: str, review: ReviewInput) -> str:
-        """Compare the total with the lines. Returns 'pending' or 'consistent'."""
+        """Compare the total with the lines. Returns 'pending', 'consistent' or 'stale'.
+
+        Safe to run again: a proposal that an approver may have seen never changes.
+        """
         async with self.rt.db.connection() as conn:
-            await conn.execute(
-                """INSERT INTO reviews (run_id, tenant, invoice_id, status) VALUES (%s, %s, %s, 'proposing')
-                   ON CONFLICT (run_id) DO NOTHING""",
-                (run_id, review.tenant, review.invoice_id),
-            )
+            if await self.open_review(conn, run_id, review) != "proposing":
+                return "pending"
             # One statement, so the version always belongs to the lines that were added up.
-            version, currency, old_total, new_total, lines = await (
+            version, status, currency, old_total, new_total, lines = await (
                 await conn.execute(
-                    """SELECT i.version, i.currency, i.total,
+                    """SELECT i.version, i.status, i.currency, i.total,
                               round(coalesce(sum(l.quantity * l.unit_price), 0), 2),
                               coalesce(string_agg(l.description || ': ' || l.quantity || ' x ' || l.unit_price,
                                                   '; ' ORDER BY l.id), 'none')
@@ -40,23 +40,38 @@ class Activities:
                     (review.tenant, review.invoice_id),
                 )
             ).fetchone()
+        if status != "open":
+            return "stale"
         if old_total == new_total:
             return "consistent"
 
         explanation = await self.explain(review, currency, old_total, new_total, lines)
         async with self.rt.db.connection() as conn:
-            await conn.execute(
+            saved = await conn.execute(
                 """UPDATE reviews SET status = 'pending', invoice_version = %s, old_total = %s, new_total = %s,
-                          explanation = %s WHERE run_id = %s""",
+                          explanation = %s WHERE run_id = %s AND status = 'proposing'""",
                 (version, old_total, new_total, explanation, run_id),
             )
-            await audit.append(
-                conn,
-                review.tenant,
-                "review.proposed",
-                {"run_id": run_id, "invoice": review.invoice_id, "old": str(old_total), "new": str(new_total)},
-            )
+            if saved.rowcount:
+                await audit.append(
+                    conn,
+                    review.tenant,
+                    "review.proposed",
+                    {"run_id": run_id, "invoice": review.invoice_id, "old": str(old_total), "new": str(new_total)},
+                )
         return "pending"
+
+    async def open_review(self, conn, run_id: str, review: ReviewInput) -> str:
+        """Lock the review's row, creating it if the API could not, and return its status."""
+        await conn.execute(
+            """INSERT INTO reviews (run_id, tenant, invoice_id, status) VALUES (%s, %s, %s, 'proposing')
+               ON CONFLICT (run_id) DO NOTHING""",
+            (run_id, review.tenant, review.invoice_id),
+        )
+        row = await (
+            await conn.execute("SELECT status FROM reviews WHERE run_id = %s FOR UPDATE", (run_id,))
+        ).fetchone()
+        return row[0]
 
     async def explain(
         self, review: ReviewInput, currency: str, old: Decimal, new: Decimal, lines: str
@@ -77,36 +92,37 @@ class Activities:
         return result.body["choices"][0]["message"]["content"]
 
     @activity.defn
-    async def finish(self, run_id: str, outcome: str, decided_by: str | None) -> str:
+    async def finish(self, run_id: str, review: ReviewInput, outcome: str, decided_by: str | None) -> str:
         """Record the outcome and, if approved, correct the invoice. Safe to run more than once."""
         async with self.rt.db.connection() as conn:
-            tenant, invoice_id, status, version, new_total = await (
-                await conn.execute(
-                    """SELECT tenant, invoice_id, status, invoice_version, new_total FROM reviews
-                       WHERE run_id = %s FOR UPDATE""",
-                    (run_id,),
-                )
-            ).fetchone()
+            status = await self.open_review(conn, run_id, review)
             if status not in ("proposing", "pending"):
                 return status  # An earlier attempt committed, but its answer was lost.
+            invoice = (review.tenant, review.invoice_id)
             if outcome == "approved":
-                (current,) = await (
+                version, new_total = await (
                     await conn.execute(
-                        "SELECT version FROM invoices WHERE tenant = %s AND id = %s FOR UPDATE",
-                        (tenant, invoice_id),
+                        "SELECT invoice_version, new_total FROM reviews WHERE run_id = %s", (run_id,)
                     )
                 ).fetchone()
-                outcome = "applied" if current == version else "stale"
+                current = await (
+                    await conn.execute(
+                        "SELECT version, status FROM invoices WHERE tenant = %s AND id = %s FOR UPDATE", invoice
+                    )
+                ).fetchone()
+                outcome = "applied" if current == (version, "open") else "stale"
                 if outcome == "applied":
                     await conn.execute(
-                        "UPDATE invoices SET total = %s WHERE tenant = %s AND id = %s",
-                        (new_total, tenant, invoice_id),
+                        "UPDATE invoices SET total = %s WHERE tenant = %s AND id = %s", (new_total, *invoice)
                     )
             await conn.execute(
                 "UPDATE reviews SET status = %s, decided_by = %s WHERE run_id = %s", (outcome, decided_by, run_id)
             )
             await audit.append(
-                conn, tenant, f"review.{outcome}", {"run_id": run_id, "invoice": invoice_id, "key": decided_by}
+                conn,
+                review.tenant,
+                f"review.{outcome}",
+                {"run_id": run_id, "invoice": review.invoice_id, "key": decided_by},
             )
         return outcome
 

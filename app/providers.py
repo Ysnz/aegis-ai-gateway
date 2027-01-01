@@ -94,7 +94,8 @@ async def call(http: httpx.AsyncClient, hop: Hop, payload: dict, timeout: float)
         # Anything wrong with our key, our quota, our model name or the provider itself: the next may work.
         # Other 4xx mean the request is bad, and it would be bad everywhere.
         try_next = status in (401, 402, 403, 404, 408, 429) or not 400 <= status < 500
-        raise ProviderError(f"http_{status}", try_next=try_next)
+        # A timeout behind the provider's own proxy can come after the tokens were generated.
+        raise ProviderError(f"http_{status}", try_next=try_next, maybe_billed=status in (408, 504, 524))
     try:
         return parse_reply(response.json())
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):

@@ -56,7 +56,7 @@ class InvoiceReview:
         # No attempt limit: once a person has decided, a database outage must only delay the result.
         self.status = await workflow.execute_activity(
             "finish",
-            args=[run_id, self.status, self.decided_by],
+            args=[run_id, review, self.status, self.decided_by],
             result_type=str,
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_interval=timedelta(minutes=1)),

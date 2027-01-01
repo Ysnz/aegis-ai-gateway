@@ -69,9 +69,9 @@ flowchart LR
 
 ### Decisions worth knowing
 
-- **Budget.** The worst-case cost is charged in one conditional `UPDATE` before each provider call and corrected afterwards. If the process dies or a provider times out, the charge stays: the provider may have billed it. The ledger can over-count, but not under-count. A request can therefore be refused although its real cost would just have fit.
+- **Budget.** The worst-case cost is charged in one conditional `UPDATE` before each provider call and corrected afterwards. If the process dies or a provider times out, the charge stays: the provider may have billed it. A request can therefore be refused although its real cost would just have fit. One case can pass the limit: a provider that bills more tokens than the limit we sent. The true cost is recorded, and the next request is refused.
 - **Which errors move on.** Timeouts, `401`, `402`, `403`, `404`, `408`, `429` and `5xx` go to the next provider. Other `4xx` would fail everywhere. A safety refusal is returned as it is, because asking another provider would be a way around it.
-- **Audit.** Every row's hash covers the previous one. The application cannot update or delete rows. Someone who owns the database could still rebuild the whole chain, so keep the head hash somewhere else and check it with `python -m app.audit --expected-head HASH`.
+- **Audit.** Every row's hash covers the previous one. The application cannot update or delete rows. Every request that gets an answer has a row; a request cut off by a crash leaves only its charge, and nothing can be written while Postgres is down. Someone who owns the database could still rebuild the whole chain, so keep the head hash somewhere else and check it with `python -m app.audit --expected-head HASH`.
 - **MCP.** There is no SQL tool. An agent picks a table, columns and exact-match filters. Its database role can only `SELECT` chosen columns, and row-level security shows only the tenant whose key it holds.
 - **Approval.** Arithmetic computes the corrected amount; the model only words the explanation. Keys that start reviews cannot approve them. If the invoice changes while the review waits, the approval has no effect.
 
@@ -128,7 +128,7 @@ Open <http://localhost:3000> and sign in as `admin@example.com` with `local-admi
 
 ```bash
 docker compose --profile test build test
-docker compose run --rm test          # needs no key and no network access to a provider
+docker compose run --rm test          # needs no key and no network
 evals/run.sh                          # 27 attacks and look-alikes against the running gateway
 evals/run.sh factuality.yaml          # hallucination checks; needs a provider key
 ```
@@ -158,11 +158,11 @@ List prices in USD per million tokens, checked on 2027-01-01. The example is 1,0
 
 ## Limits
 
-- The guardrails are patterns and checksums. They stop known shapes and phrases, in English and a little Turkish and Italian. New wording, other languages, encodings such as Base64 and look-alike letters get through. Names and addresses are not detected.
+- The guardrails are patterns and checksums. They stop known shapes and phrases, in English and a little Turkish and Italian. New wording, other languages, encodings such as Base64, look-alike letters and added accents get through, and so do numbers split in unusual ways. Names and addresses are not detected.
 - National phone formats are recognised for the US, Turkey and Italy; other numbers need their `+` country code. A bare 11-digit number is treated as an ID, not a phone.
 - No streaming, tools, images or embeddings. Unknown request fields are refused, not ignored.
 - All audit rows go through one lock. That is simple to verify, and it caps the throughput of the whole gateway.
-- There is no rate limit. Put the gateway behind something that has one.
+- There is no rate limit. Put the gateway behind something that has one. A body of 200 KB made only of numbers can keep a CPU core busy for 1 to 5 seconds.
 - Passwords in `compose.yaml` are for local use, and all ports listen on localhost only. Temporal runs as its development server.
 
 ## License

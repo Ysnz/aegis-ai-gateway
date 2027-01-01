@@ -157,12 +157,73 @@ def test_undecided_review_expires(api, owner, tenant, invoice):
     assert total(owner, invoice) == 100
 
 
-def test_repeated_finish_applies_once(client, owner, tenant, invoice):
-    """Temporal may run an activity again after it committed."""
+def test_decision_before_the_proposal_is_refused(api, owner, tenant, invoice, monkeypatch):
+    release = asyncio.Event()
+
+    async def slow(*args):
+        await release.wait()
+        return "because"
+
+    monkeypatch.setattr(Activities, "explain", slow)
+    review_id = start(api, tenant, invoice).json()["review_id"]
+    early = decide(api, create_key(tenant, role="approver"), review_id)
+    api.portal.call(release.set)
+    assert early.status_code == 409
+    wait_for(api, tenant, review_id, "pending")
+    assert total(owner, invoice) == 100
+
+
+def test_decision_refuses_unknown_fields(client, tenant):
+    response = client.post(
+        "/v1/reviews/x/decision",
+        json={"decision": "approve", "new_total": "1"},
+        headers=auth(create_key(tenant, role="approver")),
+    )
+    assert response.status_code == 422
+
+
+@pytest.fixture
+def steps(client, tenant, invoice):
+    """The two activities, called directly as Temporal would."""
     run_id, activities = uuid.uuid4().hex, Activities(client.app.state.rt)
-    assert client.portal.call(activities.propose, run_id, workflow.ReviewInput(tenant, invoice, "k")) == "pending"
+    review = workflow.ReviewInput(tenant, invoice, "k")
+
+    class Steps:
+        def propose(self):
+            return client.portal.call(activities.propose, run_id, review)
+
+        def finish(self, outcome):
+            return client.portal.call(activities.finish, run_id, review, outcome, "k")
+
+    return Steps()
+
+
+def test_repeated_proposal_keeps_what_the_approver_saw(steps, owner, tenant, invoice):
+    assert steps.propose() == "pending"
+    owner.execute("UPDATE invoice_lines SET quantity = 4.5 WHERE invoice_id = %s", (invoice,))
+    assert steps.propose() == "pending"
+    row = owner.execute("SELECT new_total FROM reviews WHERE invoice_id = %s", (invoice,)).fetchone()
+    assert row[0] == 80
+    assert [e for e, _ in events(owner, tenant)] == ["chat.completed", "review.proposed"]
+    assert steps.finish("approved") == "stale"
+    assert total(owner, invoice) == 100
+
+
+def test_finish_works_when_nothing_was_saved_before(steps):
+    """The database was down for the whole proposal: the review must still be able to close."""
+    assert steps.finish("failed") == "failed"
+
+
+def test_invoice_paid_before_the_proposal(steps, owner, invoice):
+    owner.execute("UPDATE invoices SET status = 'paid' WHERE id = %s", (invoice,))
+    assert steps.propose() == "stale"
+
+
+def test_repeated_finish_applies_once(steps, owner, invoice):
+    """Temporal may run an activity again after it committed."""
+    assert steps.propose() == "pending"
     for _ in range(2):
-        assert client.portal.call(activities.finish, run_id, "approved", "k") == "applied"
+        assert steps.finish("approved") == "applied"
     version = owner.execute("SELECT version FROM invoices WHERE id = %s", (invoice,)).fetchone()[0]
     assert (total(owner, invoice), version) == (80, 3)  # 1, +1 for the line, +1 for the fix
 
