@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Aegis logo" width="120">
+</p>
+
 # aegis-ai-gateway
 
 [![CI](https://github.com/Ysnz/aegis-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Ysnz/aegis-ai-gateway/actions/workflows/ci.yml)
