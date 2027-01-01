@@ -48,9 +48,12 @@ class Reply:
 
 
 class ProviderError(Exception):
-    def __init__(self, reason: str, *, try_next: bool = True, maybe_billed: bool = False):
+    """`own_fault`: the request itself may be the cause, so it says nothing about other tenants' requests."""
+
+    def __init__(self, reason: str, *, try_next: bool = True, maybe_billed: bool = False, own_fault: bool = False):
         super().__init__(reason)
         self.reason, self.try_next, self.maybe_billed = reason, try_next, maybe_billed
+        self.own_fault = own_fault or maybe_billed
 
 
 ROUTES = {
@@ -82,7 +85,10 @@ async def call(http: httpx.AsyncClient, hop: Hop, payload: dict, timeout: float)
                 json=body,
                 headers={"Authorization": f"Bearer {os.environ[key_env]}"},
             )
-    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+    except httpx.PoolTimeout:
+        # All our connections are in use. Nothing was sent, and the provider is not to blame.
+        raise ProviderError("busy", own_fault=True) from None
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         raise ProviderError("unreachable") from None
     except (TimeoutError, httpx.TimeoutException):
         raise ProviderError("timeout", maybe_billed=True) from None
@@ -95,7 +101,13 @@ async def call(http: httpx.AsyncClient, hop: Hop, payload: dict, timeout: float)
         # Other 4xx mean the request is bad, and it would be bad everywhere.
         try_next = status in (401, 402, 403, 404, 408, 429) or not 400 <= status < 500
         # A timeout behind the provider's own proxy can come after the tokens were generated.
-        raise ProviderError(f"http_{status}", try_next=try_next, maybe_billed=status in (408, 504, 524))
+        # 403 can be a provider's moderation of this one prompt.
+        raise ProviderError(
+            f"http_{status}",
+            try_next=try_next,
+            maybe_billed=status in (408, 504, 524),
+            own_fault=status == 403,
+        )
     try:
         return parse_reply(response.json())
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -103,35 +115,45 @@ async def call(http: httpx.AsyncClient, hop: Hop, payload: dict, timeout: float)
 
 
 def parse_reply(data: dict) -> Reply:
-    choice = data["choices"][0]
-    message, usage = choice["message"], data.get("usage")
+    usage, blocked = data.get("usage"), False
+    if data.get("object") == "chat.completion" and not data.get("choices") and "error" not in data:
+        # A complete answer without a choice: the prompt was blocked. Asking elsewhere would be a way around it.
+        refused = {"refusal": "The provider blocked this request"}
+        blocked, choice = True, {"message": refused, "finish_reason": "content_filter"}
+    else:
+        choice = data["choices"][0]
+    message = choice["message"]
     content, refusal = message.get("content"), message.get("refusal")
     if not all(part is None or isinstance(part, str) for part in (content, refusal)):
         raise TypeError("content is not text")
     tokens = None
     if usage:
-        prompt, completion = int(usage["prompt_tokens"]), int(usage["completion_tokens"])
+        prompt = int(usage["prompt_tokens"])
+        completion = int(usage.get("completion_tokens") or 0) if blocked else int(usage["completion_tokens"])
         # Some providers report hidden reasoning tokens only in the total.
         tokens = (prompt, max(completion, int(usage.get("total_tokens") or 0) - prompt))
     return Reply(content, refusal, choice.get("finish_reason") or "stop", tokens)
 
 
-def _cooldown_key(hop: Hop) -> str:
-    return f"aegis:cooldown:{hop.provider}:{hop.model}"
+def _cooldown_key(hop: Hop, tenant: str | None = None) -> str:
+    """One key for everybody, and one per tenant for failures that its own request may have caused."""
+    hop_name = f"{hop.provider}:{hop.model}"
+    return f"aegis:cooldown:{hop_name}" if tenant is None else f"aegis:tenant-cooldown:{hop_name}:{tenant}"
 
 
-async def cooling(redis, hops: list[Hop]) -> list[bool]:
-    """Which hops failed recently. Redis is optional: without it nothing is skipped."""
+async def cooling(redis, hops: list[Hop], tenant: str) -> list[bool]:
+    """Which hops failed recently, for everybody or this tenant. Without Redis, which is optional, none."""
     try:
         async with asyncio.timeout(0.25):
-            return [v is not None for v in await redis.mget([_cooldown_key(h) for h in hops])]
+            found = await redis.mget([_cooldown_key(h, t) for h in hops for t in (None, tenant)])
+            return [found[i : i + 2] != [None, None] for i in range(0, len(found), 2)]
     except (RedisError, OSError):
         return [False] * len(hops)
 
 
-async def start_cooldown(redis, hop: Hop) -> None:
+async def start_cooldown(redis, hop: Hop, tenant: str | None) -> None:
     try:
         async with asyncio.timeout(0.25):
-            await redis.set(_cooldown_key(hop), 1, ex=COOLDOWN_SECONDS)
+            await redis.set(_cooldown_key(hop, tenant), 1, ex=COOLDOWN_SECONDS)
     except (RedisError, OSError):
         pass

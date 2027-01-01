@@ -26,6 +26,8 @@ class DecisionInput:
 
 def workflow_id(tenant: str, invoice_id: str) -> str:
     """One id per invoice, so Temporal itself refuses a second open review."""
+    # Escaped, so that tenant "a:b" with invoice "c" is not tenant "a" with invoice "b:c".
+    tenant = tenant.replace("%", "%25").replace(":", "%3A")
     return f"invoice-review:{tenant}:{invoice_id}"
 
 

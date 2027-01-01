@@ -88,14 +88,13 @@ services:
       postgres:
         condition: service_healthy
 
+  # No UI and no published port: it has no login, so whoever reaches it can approve reviews.
   temporal:
     profiles: [temporal]
     image: temporalio/temporal:1.11.0
-    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/home/temporal/temporal.db"]
+    command: ["server", "start-dev", "--headless", "--ip", "0.0.0.0", "--db-filename", "/home/temporal/temporal.db"]
     volumes:
       - temporal:/home/temporal
-    ports:
-      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8233"
     healthcheck:
       test: ["CMD", "temporal", "operator", "cluster", "health"]
       interval: 5s

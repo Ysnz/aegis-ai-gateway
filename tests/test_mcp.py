@@ -64,13 +64,14 @@ async def test_lists_tables(demo_key, owner):
         {"table": "invoices", "columns": ["customer_email"]},
         {"table": "invoices", "filters": {"customer_email": "x"}},
         {"table": "invoices", "filters": {"total": "not a number"}},
+        {"table": "invoices", "filters": {"customer": "Northwind"}},
         {"table": "invoices", "limit": 101},
         {"table": "invoices", "limit": 0},
     ],
 )
 async def test_refusals_are_audited(demo_key, owner, arguments):
     failed, text = await ask("query_table", **arguments)
-    assert failed and any(hint in text for hint in ("Available", "limit must", "refused the query"))
+    assert failed and any(hint in text for hint in ("Available", "limit must", "refused", "cannot be filtered"))
     assert events(owner, "demo")[-1][0] == "mcp.refused"
 
 
@@ -110,11 +111,13 @@ def raw(database):
         "DELETE FROM invoice_lines",
         "TRUNCATE invoices",
         "CREATE TABLE stolen (x int)",
+        "CREATE TEMPORARY TABLE stolen (x int)",
+        "SELECT lo_create(0)",
+        "SELECT lo_from_bytea(0, 'x')",
         "SELECT customer_email FROM invoices",
         "SELECT * FROM api_keys",
         "SELECT * FROM tenants",
         "SELECT * FROM audit_log",
-        "SELECT * FROM audit_canonical",
         "SELECT * FROM reviews",
         "SELECT append_audit('demo', 'forged', '{}')",
     ],

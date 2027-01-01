@@ -138,6 +138,21 @@ def test_safety_refusal_is_returned_not_retried(client, key, upstream):
     assert len(upstream.requests) == 1
 
 
+@pytest.mark.parametrize("choices", [{}, {"choices": None}, {"choices": []}])
+def test_answer_without_choices_is_a_refusal(client, owner, tenant, key, upstream, choices):
+    reply = {"object": "chat.completion", "usage": {"prompt_tokens": 10, "total_tokens": 10}, **choices}
+    upstream.replies["openai"] = httpx.Response(200, json=reply)
+    choice = chat(client, key, model="fast").json()["choices"][0]
+    assert choice["finish_reason"] == "content_filter" and choice["message"]["refusal"]
+    assert len(upstream.requests) == 1
+    assert spent(owner, tenant) == Decimal("0.000001")
+
+
+def test_error_inside_a_200_fails_over(client, key, upstream):
+    upstream.replies["openai"] = httpx.Response(200, json={"error": {"code": 502}})
+    assert chat(client, key, model="fast").headers["x-aegis-provider"] == "gemini"
+
+
 def test_malformed_reply_fails_over_and_stays_charged(client, owner, tenant, key, upstream):
     upstream.replies["openai"] = httpx.Response(200, text="<html>")
     assert chat(client, key, model="fast", max_tokens=1_000).status_code == 200
@@ -161,6 +176,29 @@ def test_failed_provider_is_skipped_for_a_while(client, key, upstream):
     upstream.requests.clear()
     assert chat(client, key, model="fast").headers["x-aegis-provider"] == "gemini"
     assert [r.url.host for r in upstream.requests] == ["gemini"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [403, 408, 504, httpx.ReadTimeout("x"), httpx.ReadError("x"), httpx.PoolTimeout("x"), httpx.Response(200)],
+)
+def test_one_tenants_failure_does_not_affect_others(client, key, upstream, failure):
+    upstream.replies["openai"] = failure
+    assert chat(client, key, model="fast").headers["x-aegis-provider"] == "gemini"
+    upstream.replies.clear()
+    assert chat(client, key, model="fast").headers["x-aegis-provider"] == "gemini"  # Skipped for this tenant,
+    other = create_key("another-tenant")
+    assert chat(client, other, model="fast").headers["x-aegis-provider"] == "openai"  # and only for this one.
+
+
+def test_waiting_for_a_connection_is_not_charged(client, owner, tenant, key, upstream):
+    upstream.replies.update({name: httpx.PoolTimeout("x") for name in ("openai", "gemini", "openrouter")})
+    assert chat(client, key, model="fast").status_code == 502
+    assert spent(owner, tenant) == 0
+
+
+def test_waiting_for_a_connection_ends_before_the_attempt(client):
+    assert client.app.state.rt.http.timeout.pool < pipeline.ATTEMPT_SECONDS
 
 
 def test_redis_outage_does_not_matter(client, key, upstream):

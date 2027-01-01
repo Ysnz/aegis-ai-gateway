@@ -72,7 +72,7 @@ flowchart LR
 
 | If this is down | Then |
 |---|---|
-| A provider | The next one answers. The failed one is skipped for 30 s. |
+| A provider | The next one answers. The failed one is skipped for 30 s; after a timeout only for the tenant that saw it. |
 | Redis | Requests work, up to half a second slower. Failed providers are not skipped. |
 | Langfuse | Requests work. Traces are lost. |
 | Temporal | Chat works. Reviews return `503`; waiting reviews continue when it is back. |
@@ -81,9 +81,9 @@ flowchart LR
 ### Decisions worth knowing
 
 - **Budget.** The worst-case cost is charged in one conditional `UPDATE` before each provider call and corrected afterwards. If the process dies or a provider times out, the charge stays: the provider may have billed it. A request can therefore be refused although its real cost would just have fit. One case can pass the limit: a provider that bills more tokens than the limit we sent. The true cost is recorded, and the next request is refused.
-- **Which errors move on.** Timeouts, `401`, `402`, `403`, `404`, `408`, `429` and `5xx` go to the next provider. Other `4xx` would fail everywhere. A safety refusal is returned as it is, because asking another provider would be a way around it.
+- **Which errors move on.** Timeouts, `401`, `402`, `403`, `404`, `408`, `429` and `5xx` go to the next provider. Other `4xx` would fail everywhere. A safety refusal, or a complete answer without any choice, is returned as a refusal, because asking another provider would be a way around it.
 - **Audit.** Every row's hash covers the previous one. The application cannot update or delete rows. Every request that gets an answer has a row; a request cut off by a crash leaves only its charge, and nothing can be written while Postgres is down. Someone who owns the database could still rebuild the whole chain, so keep the head hash somewhere else and check it with `python -m app.audit --expected-head HASH`.
-- **MCP.** There is no SQL tool. An agent picks a table, columns and exact-match filters. Its database role can only `SELECT` chosen columns, and row-level security shows only the tenant whose key it holds.
+- **MCP.** There is no SQL tool. An agent picks a table, columns and exact-match filters. Free-text columns cannot be filtered, because a match would confirm a value that the output masks. Its database role can only `SELECT` chosen columns, and row-level security shows only the tenant whose key it holds.
 - **Approval.** Arithmetic computes the corrected amount; the model only words the explanation. Keys that start reviews cannot approve them. If the invoice changes while the review waits, the approval has no effect.
 
 ## Invoice workflow
@@ -105,7 +105,7 @@ curl -s -X POST http://localhost:8000/v1/reviews/$REVIEW/decision \
   -H "Authorization: Bearer $APPROVER" -H "Content-Type: application/json" -d '{"decision": "approve"}'
 ```
 
-The Temporal UI is at <http://localhost:8233>. Right after a restart the worker can need a few seconds; a `503` means try again.
+Temporal's own UI is off: it has no login, and anyone who opens it could approve a review. Right after a restart the worker can need a few seconds; a `503` means try again.
 
 ## MCP server
 
@@ -173,8 +173,8 @@ List prices in USD per million tokens, checked on 2027-01-01. The example is 1,0
 - National phone formats are recognised for the US, Turkey and Italy; other numbers need their `+` country code. A bare 11-digit number is treated as an ID, not a phone.
 - No streaming, tools, images or embeddings. Unknown request fields are refused, not ignored.
 - All audit rows go through one lock. That is simple to verify, and it caps the throughput of the whole gateway.
-- There is no rate limit. Put the gateway behind something that has one. A body of 200 KB made only of numbers can keep a CPU core busy for 1 to 5 seconds.
-- Passwords in `compose.yaml` are for local use, and all ports listen on localhost only. Temporal runs as its development server.
+- There is no limit on requests per second or at the same time. Put the gateway behind something that has one. A body of 200 KB made only of numbers can keep a CPU core busy for 1 to 5 seconds.
+- Passwords in `compose.yaml` are for local use, and all ports listen on localhost only. Temporal runs as its development server without a login, reachable only from the other containers. Explanations of invoice fixes are model text based on other people's line descriptions: decide by the numbers.
 
 ## Contributing
 

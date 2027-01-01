@@ -23,6 +23,8 @@ TABLES = {
     "invoices": ["id", "customer", "currency", "total", "status"],
     "invoice_lines": ["id", "invoice_id", "description", "quantity", "unit_price"],
 }
+# Free text is masked in the output, so a filter on it would confirm a guess of the hidden value.
+NO_FILTER = {"customer", "description"}
 MAX_ROWS = 100
 
 
@@ -69,7 +71,10 @@ async def list_tables() -> dict[str, list[str]]:
 async def query_table(
     table: str, columns: list[str] | None = None, filters: dict[str, str] | None = None, limit: int = 20
 ) -> list[dict]:
-    """Read rows from one table. `filters` are exact matches, e.g. {"status": "open"}. At most 100 rows."""
+    """Read rows from one table. At most 100 rows.
+
+    `filters` are exact matches, e.g. {"status": "open"}. Customer and description cannot be filtered.
+    """
     columns, filters = columns or TABLES.get(table, []), filters or {}
     allowed = TABLES.get(table, [])
     async with reading() as (conn, tenant):
@@ -80,6 +85,8 @@ async def query_table(
             problem = f"Unknown table. Available: {', '.join(TABLES)}"
         elif not set(columns) | set(filters) <= set(allowed):
             problem = f"Unknown column. Available: {', '.join(allowed)}"
+        elif NO_FILTER & set(filters):
+            problem = f"These columns cannot be filtered: {', '.join(sorted(NO_FILTER))}"
         elif not 1 <= limit <= MAX_ROWS:
             problem = f"limit must be between 1 and {MAX_ROWS}"
         else:

@@ -1,6 +1,6 @@
 # Five-minute demo
 
-A script for a screen recording. Before recording: run `docker compose --profile temporal up -d --build --wait`, set `LANGFUSE_*` in `.env` and start that profile too, and open the README, a terminal, the Temporal UI and Langfuse.
+A script for a screen recording. Before recording: run `docker compose --profile temporal up -d --build --wait`, set `LANGFUSE_*` in `.env` and start that profile too, and open the README, a terminal and Langfuse.
 
 | Time | Show | Say |
 |---|---|---|

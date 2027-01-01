@@ -14,6 +14,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 GENESIS = "0" * 64
+# The same text as in append_audit(). Built here from the table: a view could be swapped for one that hides edits.
+ROWS = """
+    SELECT id, prev_hash, hash,
+           jsonb_build_array(prev_hash, id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+                             tenant, event, details)::text
+    FROM public.audit_log ORDER BY id"""
 
 
 async def append(conn, tenant: str | None, event: str, details: dict) -> None:
@@ -25,7 +31,7 @@ def verify(conn: psycopg.Connection, expected_head: str | None = None) -> tuple[
     """Return (rows, head hash), or raise ValueError naming the first problem."""
     count, head, found = 0, GENESIS, expected_head is None
     with conn.cursor(name="audit") as cursor:
-        cursor.execute("SELECT id, prev_hash, hash, canonical FROM audit_canonical ORDER BY id")
+        cursor.execute(ROWS)
         for row_id, prev_hash, row_hash, canonical in cursor:
             count += 1
             if row_id != count:

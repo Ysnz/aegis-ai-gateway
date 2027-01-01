@@ -23,6 +23,8 @@ from app.tracing import Tracer
 ATTEMPT_SECONDS = 30
 TOTAL_SECONDS = 60
 DEFAULT_MAX_TOKENS = 1024
+# Also keeps prompts below the size where providers start charging long-context prices.
+MAX_BODY_BYTES = 200_000
 
 
 def encodable(text: str) -> str:
@@ -81,9 +83,11 @@ async def open_runtime():
     cache = redis.asyncio.from_url(os.environ["REDIS_URL"])
     tracer = Tracer()
     limits = httpx.Limits(max_connections=200)
+    # Waiting for a free connection must end before the attempt does: it costs nothing, a timeout stays charged.
+    timeout = httpx.Timeout(ATTEMPT_SECONDS, connect=5, pool=5)
     async with (
         create_pool() as db,
-        httpx.AsyncClient(timeout=httpx.Timeout(ATTEMPT_SECONDS, connect=5), limits=limits) as http,
+        httpx.AsyncClient(timeout=timeout, limits=limits) as http,
     ):
         try:
             yield Runtime(db, cache, http, tracer)
@@ -147,7 +151,7 @@ async def complete(rt: Runtime, caller: Caller, request: ChatRequest) -> Complet
     max_prompt_tokens = 16 + sum(len(m["content"].encode()) + 16 for m in payload["messages"])
 
     if len(hops) > 1:
-        cooling = await providers.cooling(rt.redis, hops)
+        cooling = await providers.cooling(rt.redis, hops, caller.tenant)
         if not all(cooling):
             attempts += [
                 {"provider": h.provider, "model": h.model, "result": "skipped_cooldown"}
@@ -191,7 +195,7 @@ async def complete(rt: Runtime, caller: Caller, request: ChatRequest) -> Complet
                         await budget.adjust(conn, caller.tenant, day, -worst_case)
                 if not error.try_next:
                     raise await fail(400, "provider_rejected", "The provider rejected the request") from None
-                await providers.start_cooldown(rt.redis, hop)
+                await providers.start_cooldown(rt.redis, hop, caller.tenant if error.own_fault else None)
                 continue
 
             attempt["result"] = "ok"

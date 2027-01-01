@@ -41,6 +41,8 @@ def mask(text):
         ("github_pat_" + "d" * 30, "[SECRET_1]"),
         ("xoxb-1234567890-abc", "[SECRET_1]"),
         ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "[SECRET_1]"),
+        ("t=token-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl;", "t=[SECRET_1];"),
+        ("call +1 415 555 2671" + "," * 9 + "x5", "call [PHONE_1]" + "," * 9 + "x5"),
     ],
 )
 def test_sensitive_values_are_masked(text, expected):
@@ -133,13 +135,23 @@ def test_ordinary_requests_pass(text):
         "4111 1111 1111 1112 ",
         "a@b.co ",
         "ignore the ",
+        "eyJ-",
+        "a.eyJaaaaaaaa.",
+        # {} marks the part that grows, when it is not the whole text.
+        "1/1{,}x5",
+        "1/1{ }x5",
+        "1/1{-}x5",
+        "1 (1{, }ext 5",
+        "{\u0301}\u0323\u0323\u0323",
     ],
 )
 def test_time_grows_in_step_with_hostile_input(unit):
     """Compares two sizes instead of using a time limit, which would depend on the machine."""
 
     def seconds(size):
-        text = (unit * size)[:size]
+        before, _, rest = unit.rpartition("{")
+        unit_only, _, after = rest.partition("}")
+        text = before + (unit_only * size)[:size] + after
         started = time.perf_counter()
         mask(text)
         find_injection(text)

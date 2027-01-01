@@ -1,4 +1,7 @@
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+-- By default every role may write temporary tables and large objects, also a read-only one.
+DO $$ BEGIN EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database()); END $$;
+REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO aegis_app, aegis_audit, aegis_mcp;
 
 -- Tenants, keys, spend ---------------------------------------------------------
@@ -46,13 +49,7 @@ CREATE TABLE audit_log (
     hash text NOT NULL
 );
 
--- The text that gets hashed. app/audit.py hashes the same text when it verifies.
-CREATE VIEW audit_canonical WITH (security_invoker = true) AS
-SELECT id, prev_hash, hash,
-       jsonb_build_array(prev_hash, id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
-                         tenant, event, details)::text AS canonical
-FROM audit_log;
-
+-- The hash covers the text that is built below. app/audit.py builds the same text when it verifies.
 -- Call this last in a transaction: the lock is held until commit.
 CREATE FUNCTION append_audit(p_tenant text, p_event text, p_details jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
@@ -76,7 +73,7 @@ END $$;
 
 REVOKE ALL ON FUNCTION append_audit FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION append_audit TO aegis_app, aegis_audit;
-GRANT SELECT ON audit_log, audit_canonical TO aegis_app;
+GRANT SELECT ON audit_log TO aegis_app;
 
 CREATE FUNCTION refuse_audit_change() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;

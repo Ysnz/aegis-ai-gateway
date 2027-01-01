@@ -12,10 +12,8 @@ from starlette.exceptions import HTTPException
 
 from app import audit, pipeline, reviews
 from app.keys import Caller, find_caller
-from app.pipeline import ApiError, ChatRequest
+from app.pipeline import MAX_BODY_BYTES, ApiError, ChatRequest
 
-# Also keeps prompts below the size where providers start charging long-context prices.
-MAX_BODY_BYTES = 200_000
 ERROR_HEADERS = {
     "invalid_api_key": {"WWW-Authenticate": "Bearer"},
     # OpenAI clients retry a 429 by default, which cannot help before the next UTC day.
@@ -171,7 +169,7 @@ async def start_review(invoice_id: str, caller: AppKey, request: Request) -> dic
 
 @app.get("/v1/reviews/{run_id}")
 async def get_review(run_id: str, caller: AnyKey, request: Request) -> dict:
-    return await reviews.get(request.app.state.rt.db, caller.tenant, run_id)
+    return await reviews.get(request.app.state.rt.db, caller, run_id)
 
 
 @app.post("/v1/reviews/{run_id}/decision")

@@ -25,13 +25,16 @@ SECRET = re.compile(
       | gh[pousr]_[A-Za-z0-9]{36,}
       | github_pat_\w{22,}
       | xox[abeprs]-[A-Za-z0-9-]{10,}
-      | eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}
     )
+    # A JWT. Starting at the whole run of characters, not at each "eyJ", keeps matching linear.
+    | (?<![\w-])[\w-]+\.eyJ[\w-]{8,}\.[\w-]{8,}
     | -----BEGIN\ [A-Z ]{0,20}PRIVATE\ KEY-----.*?(?:-----END\ [A-Z ]{0,20}PRIVATE\ KEY-----|\Z)""",
     re.VERBOSE | re.DOTALL,
 )
 # The lookbehind allows one start per run of characters, which keeps matching linear on long input.
 EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@[\w-]+(?:\.[\w-]+)+")
+# Phone numbers never hold this many separators in a row, and phonenumbers needs quadratic time for them.
+SEPARATOR_RUN = re.compile(r"[ \t\xa0,-]{5,}")
 DIGIT_RUN = re.compile(r"(?<!\d)\d+(?:[ -]\d+)*")
 SSN = re.compile(r"(?<![\d-])(?!000|666|9)\d{3}([ -])(?!00)\d{2}\1(?!0000)\d{4}(?![\d-])")
 SSN_SHAPE = re.compile(r"(?<![\d-])\d{3}([ -])\d{2}\1\d{4}(?![\d-])")
@@ -143,6 +146,7 @@ def card_spans(text: str):
 
 
 def phone_spans(text: str):
+    text = SEPARATOR_RUN.sub(lambda run: "\n" * len(run[0]), text)
     for region in PHONE_REGIONS:
         for match in phonenumbers.PhoneNumberMatcher(text, region, max_tries=sys.maxsize):
             raw = match.raw_string

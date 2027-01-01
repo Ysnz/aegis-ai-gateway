@@ -10,12 +10,17 @@ from temporalio.client import Client, WorkflowUpdateFailedError, WorkflowUpdateR
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from app import audit
 from app.keys import Caller
 from app.pipeline import ApiError
 from app.workflow import TASK_QUEUE, DecisionInput, InvoiceReview, ReviewInput, workflow_id
 
-UNAVAILABLE = ApiError(503, "workflow_unavailable", "Temporal or its worker is not running")
 _client: Client | None = None
+
+
+def unavailable() -> ApiError:
+    # A new one each time: a shared exception would collect every traceback, and the requests in them.
+    return ApiError(503, "workflow_unavailable", "Temporal or its worker is not running")
 
 
 class Decision(BaseModel):
@@ -35,7 +40,7 @@ async def temporal() -> Client:
             async with asyncio.timeout(5):
                 _client = await connect_temporal()
         except (RuntimeError, OSError):
-            raise UNAVAILABLE from None
+            raise unavailable() from None
     return _client
 
 
@@ -61,7 +66,7 @@ async def start(db, caller: Caller, invoice_id: str) -> dict:
     except WorkflowAlreadyStartedError:
         raise ApiError(409, "conflict", "This invoice already has an open review") from None
     except RPCError:
-        raise UNAVAILABLE from None
+        raise unavailable() from None
     run_id = handle.result_run_id
     async with db.connection() as conn:
         # The worker inserts the same row; whoever is first wins. This makes GET work at once.
@@ -70,26 +75,29 @@ async def start(db, caller: Caller, invoice_id: str) -> dict:
                ON CONFLICT (run_id) DO NOTHING""",
             (run_id, caller.tenant, invoice_id),
         )
+        details = {"run_id": run_id, "invoice": invoice_id, "key": caller.key_id}
+        await audit.append(conn, caller.tenant, "review.started", details)
     return {"review_id": run_id, "status": "proposing"}
 
 
-async def get(db, tenant: str, run_id: str) -> dict:
+async def get(db, caller: Caller, run_id: str) -> dict:
     async with db.connection() as conn:
         row = await (
             await conn.execute(
                 """SELECT invoice_id, status, old_total::text, new_total::text, explanation FROM reviews
                    WHERE tenant = %s AND run_id = %s""",
-                (tenant, run_id),
+                (caller.tenant, run_id),
             )
         ).fetchone()
-    if row is None:
-        raise ApiError(404, "not_found", "No such review")
+        if row is None:
+            raise ApiError(404, "not_found", "No such review")
+        await audit.append(conn, caller.tenant, "review.read", {"run_id": run_id, "key": caller.key_id})
     fields = ("invoice_id", "status", "old_total", "new_total", "explanation")
     return {"review_id": run_id, **dict(zip(fields, row, strict=True))}
 
 
 async def decide(db, caller: Caller, run_id: str, decision: str) -> dict:
-    review = await get(db, caller.tenant, run_id)
+    review = await get(db, caller, run_id)
     outcome = "approved" if decision == "approve" else "rejected"
     handle = (await temporal()).get_workflow_handle(
         workflow_id(caller.tenant, review["invoice_id"]), run_id=run_id
@@ -101,9 +109,9 @@ async def decide(db, caller: Caller, run_id: str, decision: str) -> dict:
     except WorkflowUpdateFailedError:
         raise ApiError(409, "conflict", "This review is not waiting for a decision") from None
     except WorkflowUpdateRPCTimeoutOrCancelledError:
-        raise UNAVAILABLE from None
+        raise unavailable() from None
     except RPCError as error:
         if error.status == RPCStatusCode.NOT_FOUND:
             raise ApiError(409, "conflict", "This review is already closed") from None
-        raise UNAVAILABLE from None
+        raise unavailable() from None
     return {"review_id": run_id, "decision": outcome}
