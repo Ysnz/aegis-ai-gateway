@@ -135,7 +135,7 @@ services:
   # evals/run.sh starts this with fresh keys.
   evals:
     profiles: [evals]
-    image: node:24-slim
+    image: node:26-slim
     command: ["npx", "--yes", "promptfoo@0.128.0", "eval", "--no-cache", "-c", "/evals/${EVAL_CONFIG:-security.yaml}"]
     environment:
       GATEWAY_URL: http://gateway:8000
