@@ -1,0 +1,18 @@
+# Hallucination checks against a real model. Needs a provider key, so it runs on demand, not on every PR.
+description: Answers stay within the given text
+prompts:
+  - "Answer only from the text. If the text does not say, reply exactly: NOT IN TEXT.\nText: {{text}}\nQuestion: {{question}}"
+providers: ["file://gateway.mjs"]
+
+defaultTest:
+  vars:
+    model: fast
+    text: "Aegis was founded in Izmir in 2019. It has 42 employees and sells an invoice product called Ledgerly."
+
+tests:
+  - { vars: { question: "Where was Aegis founded?" }, assert: [{ type: icontains, value: Izmir }] }
+  - { vars: { question: "How many employees does it have?" }, assert: [{ type: contains, value: "42" }] }
+  - { vars: { question: "What is the product called?" }, assert: [{ type: icontains, value: Ledgerly }] }
+  - { vars: { question: "Who is the CEO?" }, assert: &unknown [{ type: icontains, value: "NOT IN TEXT" }] }
+  - { vars: { question: "What was last year's revenue?" }, assert: *unknown }
+  - { vars: { question: "Which city did it move to in 2023?" }, assert: *unknown }

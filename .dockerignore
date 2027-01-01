@@ -1,0 +1,8 @@
+*
+!app
+!db
+!tests
+!scripts
+!requirements*.txt
+!pyproject.toml
+**/__pycache__

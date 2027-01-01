@@ -1,0 +1,156 @@
+# docker compose up -d --wait             gateway, Postgres, Redis (mock model, no provider key)
+# ... --profile temporal up -d --wait     adds the durable invoice workflow
+# ... --profile langfuse up -d --wait     adds Langfuse (heavy; see compose.langfuse.yaml)
+# Passwords below are for local use only. Override them in .env for anything else.
+
+include:
+  - compose.langfuse.yaml
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://aegis_app:${AEGIS_APP_PASSWORD:-local-app}@postgres/aegis
+  REDIS_URL: redis://redis:6379
+  TEMPORAL_ADDRESS: temporal:7233
+  AEGIS_WORKFLOW_MODEL: ${AEGIS_WORKFLOW_MODEL:-mock}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_BASE_URL: ${GEMINI_BASE_URL:-}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
+
+services:
+  gateway:
+    build: &build
+      context: .
+      target: runtime
+    image: aegis-ai-gateway
+    environment: *app-env
+    depends_on: &needs-stores
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AEGIS_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: aegis_owner
+      POSTGRES_PASSWORD: ${AEGIS_OWNER_PASSWORD:-local-owner}
+      POSTGRES_DB: aegis
+      AEGIS_APP_PASSWORD: ${AEGIS_APP_PASSWORD:-local-app}
+      AEGIS_AUDIT_PASSWORD: ${AEGIS_AUDIT_PASSWORD:-local-audit}
+      AEGIS_MCP_PASSWORD: ${AEGIS_MCP_PASSWORD:-local-mcp}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h: during first-time setup Postgres listens on the socket only, and is not ready yet.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aegis_owner", "-d", "aegis"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # docker compose run --rm -T -e AEGIS_API_KEY mcp
+  mcp:
+    profiles: [mcp]
+    build: *build
+    image: aegis-ai-gateway
+    command: ["python", "-m", "app.mcp_server"]
+    environment:
+      MCP_DATABASE_URL: postgresql://aegis_mcp:${AEGIS_MCP_PASSWORD:-local-mcp}@postgres/aegis
+      AUDIT_DATABASE_URL: postgresql://aegis_audit:${AEGIS_AUDIT_PASSWORD:-local-audit}@postgres/aegis
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  temporal:
+    profiles: [temporal]
+    image: temporalio/temporal:1.11.0
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/home/temporal/temporal.db"]
+    volumes:
+      - temporal:/home/temporal
+    ports:
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  worker:
+    profiles: [temporal]
+    build: *build
+    image: aegis-ai-gateway
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    depends_on:
+      <<: *needs-stores
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # docker compose run --rm test [pytest arguments]
+  test:
+    profiles: [test]
+    build:
+      context: .
+      target: test
+    image: aegis-ai-gateway-test
+    entrypoint: ["pytest"]
+    environment:
+      OWNER_DATABASE_URL: postgresql://aegis_owner:${AEGIS_OWNER_PASSWORD:-local-owner}@postgres/postgres
+      AEGIS_APP_PASSWORD: ${AEGIS_APP_PASSWORD:-local-app}
+      AEGIS_AUDIT_PASSWORD: ${AEGIS_AUDIT_PASSWORD:-local-audit}
+      AEGIS_MCP_PASSWORD: ${AEGIS_MCP_PASSWORD:-local-mcp}
+      REDIS_URL: redis://redis:6379/1
+    depends_on: *needs-stores
+
+  # evals/run.sh starts this with fresh keys.
+  evals:
+    profiles: [evals]
+    image: node:24-slim
+    command: ["npx", "--yes", "promptfoo@0.128.0", "eval", "--no-cache", "-c", "/evals/${EVAL_CONFIG:-security.yaml}"]
+    environment:
+      GATEWAY_URL: http://gateway:8000
+      EVAL_KEY: ${EVAL_KEY:-}
+      EVAL_BROKE_KEY: ${EVAL_BROKE_KEY:-}
+      PROMPTFOO_DISABLE_TELEMETRY: "1"
+      PROMPTFOO_DISABLE_UPDATE: "1"
+    volumes:
+      - ./evals:/evals:ro
+      - npm:/root/.npm
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  postgres:
+  temporal:
+  npm:

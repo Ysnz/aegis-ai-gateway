@@ -1,0 +1,9 @@
+fastapi==0.169.0
+httpx==0.29.0
+langfuse==5.4.0
+mcp==2.4.1
+phonenumbers==9.0.46
+psycopg[binary,pool]==3.3.11
+redis==8.2.1
+temporalio==1.38.0
+uvicorn==0.58.0

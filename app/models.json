@@ -1,0 +1,23 @@
+{
+  "//": "USD per million tokens, list prices checked 2027-01-01. Update before real use: budgets are only as right as these numbers.",
+  "mock": [
+    {"provider": "mock", "model": "mock", "input": 1.00, "output": 5.00}
+  ],
+  "mock-failover": [
+    {"provider": "mock", "model": "mock-down", "input": 1.00, "output": 5.00},
+    {"provider": "mock", "model": "mock", "input": 1.00, "output": 5.00}
+  ],
+  "mock-leak": [
+    {"provider": "mock", "model": "mock-leak", "input": 1.00, "output": 5.00}
+  ],
+  "fast": [
+    {"provider": "openai", "model": "gpt-6-luna", "input": 0.10, "output": 0.50},
+    {"provider": "gemini", "model": "gemini-helium", "input": 1.50, "output": 7.50},
+    {"provider": "openrouter", "model": "google/gemini-helium", "input": 1.50, "output": 7.50}
+  ],
+  "smart": [
+    {"provider": "openai", "model": "gpt-6.2-sol", "input": 2.00, "output": 10.00},
+    {"provider": "gemini", "model": "gemini-4-neon", "input": 3.00, "output": 15.00},
+    {"provider": "openrouter", "model": "openai/gpt-6.2-sol", "input": 2.00, "output": 10.00}
+  ]
+}

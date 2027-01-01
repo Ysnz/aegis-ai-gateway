@@ -1,0 +1,45 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [guardrails, gateway, audit, mcp, workflow]
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose --profile test build test
+      - run: docker compose run --rm test tests/test_${{ matrix.suite }}.py
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose --profile test build test
+      - run: docker compose run --rm --no-deps --entrypoint ruff test check --no-cache .
+      - run: docker compose run --rm --no-deps --entrypoint ruff test format --no-cache --check .
+
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up -d --build --wait
+      - run: evals/run.sh security.yaml
+      - run: docker compose exec -T gateway python -m app.audit
+      - if: failure()
+        run: docker compose logs
