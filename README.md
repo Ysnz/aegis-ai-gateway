@@ -13,6 +13,12 @@ A reference gateway between your applications and large language models. It spea
 - **A durable workflow** (Temporal) that waits up to 7 days for a person to approve a change.
 - **Tracing** (Langfuse) and **security evals** (Promptfoo) on every pull request.
 
+## Demo
+
+[![Watch the demo video](docs/demo.jpg)](https://yasinzehir.com/video/aegis-demo.mp4)
+
+The main features in under two minutes, with subtitles. The voice is AI-generated, the terminal output is real.
+
 ## Quick start
 
 You need Docker with Compose. No provider key: a built-in mock model answers.
