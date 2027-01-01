@@ -90,7 +90,7 @@ services:
 
   langfuse-clickhouse:
     profiles: [langfuse]
-    image: clickhouse/clickhouse-server:26.3.87.14
+    image: clickhouse/clickhouse-server:26.12.11.7
     user: "101:101"
     environment:
       CLICKHOUSE_DB: default
