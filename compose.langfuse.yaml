@@ -122,7 +122,7 @@ services:
 
   langfuse-redis:
     profiles: [langfuse]
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: ["redis-server", "--requirepass", "langfuse-redis", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "langfuse-redis", "ping"]
