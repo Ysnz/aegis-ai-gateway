@@ -1,6 +1,7 @@
 # aegis-ai-gateway
 
-[![CI](https://github.com/ysnz/aegis-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/ysnz/aegis-ai-gateway/actions/workflows/ci.yml)
+[![CI](https://github.com/Ysnz/aegis-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Ysnz/aegis-ai-gateway/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A reference gateway between your applications and large language models. It speaks the OpenAI chat API and adds what a multi-tenant product needs around it:
 
@@ -129,7 +130,7 @@ Open <http://localhost:3000> and sign in as `admin@example.com` with `local-admi
 ```bash
 docker compose --profile test build test
 docker compose run --rm test          # needs no key and no network
-evals/run.sh                          # 27 attacks and look-alikes against the running gateway
+evals/run.sh                          # 27 checks (attacks and harmless look-alikes) against the running gateway
 evals/run.sh factuality.yaml          # hallucination checks; needs a provider key
 ```
 
@@ -164,6 +165,10 @@ List prices in USD per million tokens, checked on 2027-01-01. The example is 1,0
 - All audit rows go through one lock. That is simple to verify, and it caps the throughput of the whole gateway.
 - There is no rate limit. Put the gateway behind something that has one. A body of 200 KB made only of numbers can keep a CPU core busy for 1 to 5 seconds.
 - Passwords in `compose.yaml` are for local use, and all ports listen on localhost only. Temporal runs as its development server.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [SECURITY.md](SECURITY.md) describes. Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License
 

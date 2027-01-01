@@ -1,0 +1,23 @@
+name: Bug
+description: Something does not work as the README says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Security problem?** Report it privately, see SECURITY.md. Please use made-up data and remove API keys."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      description: Commands or a request, if possible with the `mock` model.
+    validations: { required: true }
+  - type: textarea
+    id: environment
+    attributes:
+      label: Commit, operating system and Docker version
+    validations: { required: true }
