@@ -28,3 +28,4 @@ Found in a review of the first version. The database rules apply to new volumes 
 - Invoice lines that look like an injection, or are too long, no longer make the review fail; it has no explanation then.
 - The MCP server refuses filters on free text, and its role cannot create temporary tables or large objects.
 - Workflow ids of different tenants cannot collide.
+- Gemini API keys in the newer `AQ.` format are masked too.

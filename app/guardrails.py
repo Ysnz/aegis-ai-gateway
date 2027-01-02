@@ -22,6 +22,7 @@ SECRET = re.compile(
       | sk-[\w-]{20,}
       | (?:AKIA|ASIA)[0-9A-Z]{16}
       | AIza[\w-]{35}
+      | AQ\.[\w-]{30,}
       | gh[pousr]_[A-Za-z0-9]{36,}
       | github_pat_\w{22,}
       | xox[abeprs]-[A-Za-z0-9-]{10,}

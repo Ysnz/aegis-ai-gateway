@@ -37,6 +37,7 @@ def mask(text):
         ("jane\ufe0f@mail.example", "[EMAIL_1]"),
         ("4111\x00 1111 1111 1111", "[CARD_1]"),
         ("AIza" + "b" * 35, "[SECRET_1]"),
+        ("key AQ." + "Ab1_" * 12, "key [SECRET_1]"),
         ("ghp_" + "c" * 36, "[SECRET_1]"),
         ("github_pat_" + "d" * 30, "[SECRET_1]"),
         ("xoxb-1234567890-abc", "[SECRET_1]"),
@@ -136,6 +137,8 @@ def test_ordinary_requests_pass(text):
         "a@b.co ",
         "ignore the ",
         "eyJ-",
+        "AQ.",
+        "AQ.a-",
         "a.eyJaaaaaaaa.",
         # {} marks the part that grows, when it is not the whole text.
         "1/1{,}x5",
